@@ -1,5 +1,5 @@
 /**
- * My Memo v1.0.5 — Storage Persistence Layer
+ * My Memo v1.1.0 — Storage Persistence Layer
  * Implements Design Chapter 3:
  * - IndexedDB (`my-memo`, schema v1) with stores `vault`, `notes`, `control`
  * - Atomic baseline conflict check + in-transaction readback + separate post-tx readback

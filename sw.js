@@ -1,10 +1,10 @@
-/* My Memo v1.0.5 — Service Worker
+/* My Memo v1.1.0 — Service Worker
  * Precaches ONLY static application assets under a versioned cache name.
  * Atomic update: if any asset fails to fetch, deletes the partial cache and fails install
  * so the active version remains intact. Never stores user data in Cache Storage.
  */
 
-const APP_VERSION = '1.0.5';
+const APP_VERSION = '1.1.0';
 const CACHE_PREFIX = 'my-memo-static-';
 const CACHE_NAME = CACHE_PREFIX + 'v' + APP_VERSION;
 

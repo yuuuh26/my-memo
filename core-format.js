@@ -1,5 +1,5 @@
 /**
- * My Memo v1.0.5 — Binary Vault & Backup Format (v1 / Suite 1)
+ * My Memo v1.1.0 — Binary Vault & Backup Format (v1 / Suite 1)
  * Implements Design Chapters 1, 2, 10 with Override Decisions:
  * - Envelope A only (hasB MUST be 0; B=1 is rejected)
  * - Fixed Argon2id params: v=0x13, memory=262144 KiB, iterations=3, parallelism=1, salt=16 B, out=32 B

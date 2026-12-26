@@ -1,5 +1,5 @@
 /**
- * My Memo v1.0.5 — Cryptographic Primitives & Argon2id Client
+ * My Memo v1.1.0 — Cryptographic Primitives & Argon2id Client
  * Uses ONLY Web Crypto (AES-256-GCM, HKDF-SHA-256, SHA-256, getRandomValues)
  * and the local hash-wasm Argon2id worker (or injected runner in Node tests).
  */

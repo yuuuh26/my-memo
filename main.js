@@ -1,5 +1,5 @@
 /**
- * My Memo v1.0.5 — Main Application Controller
+ * My Memo v1.1.0 — Main Application Controller
  * Coordinates boot inspection, Service Worker registration, visibility/auto-lock lifecycle,
  * screen routing, Android back handling, clipboard writes (without auto-clear), and modals.
  */
@@ -13,6 +13,7 @@ import {
 } from './vault-store.js';
 import { VaultService, createApprovedRestoreSnapshot } from './vault.js';
 import { SessionManager } from './session.js';
+import { buildSheetCopyHtml } from './search.js';
 import {
   ModalManager,
   clearContainer,
@@ -273,7 +274,12 @@ export function createAppController(overrides = {}) {
     }
   }
 
-  // --- Clipboard helper (Override #5: no auto-clear, never requests clipboard-read) ---
+  // --- Clipboard helpers (Override #5: no auto-clear, write-only Clipboard API) ---
+
+  const SHEET_COPY_OK_MSG =
+    '表計算用にコピーしました。自動では消えません。貼り付け後はクリップボードにご注意ください。';
+  const SHEET_COPY_FALLBACK_MSG =
+    'この環境では表形式でコピーできなかったため、通常のテキストとしてコピーしました。自動では消えません。貼り付け後はクリップボードにご注意ください。';
 
   async function writeClipboardText(text, successMessage) {
     if (!nav.clipboard || typeof nav.clipboard.writeText !== 'function') {
@@ -291,6 +297,53 @@ export function createAppController(overrides = {}) {
         message: 'コピーできません。クリップボードの利用許可を確認してください。'
       };
     }
+  }
+
+  async function writeClipboardSheet(plainText, htmlText) {
+    if (!nav.clipboard) {
+      return {
+        ok: false,
+        message: 'コピーできません。クリップボードの利用許可を確認してください。'
+      };
+    }
+    const ClipboardItemCtor =
+      (win && typeof win.ClipboardItem === 'function' && win.ClipboardItem) ||
+      (typeof globalThis.ClipboardItem === 'function' ? globalThis.ClipboardItem : null);
+
+    if (
+      ClipboardItemCtor &&
+      typeof nav.clipboard.write === 'function' &&
+      typeof htmlText === 'string' &&
+      htmlText.length > 0
+    ) {
+      try {
+        const item = new ClipboardItemCtor({
+          'text/plain': new Blob([plainText], { type: 'text/plain' }),
+          'text/html': new Blob([htmlText], { type: 'text/html' })
+        });
+        await nav.clipboard.write([item]);
+        return { ok: true, message: SHEET_COPY_OK_MSG };
+      } catch {
+        // Fall back to plain text below when ClipboardItem / text/html is unsupported or fails
+      }
+    }
+
+    if (typeof nav.clipboard.writeText === 'function') {
+      try {
+        await nav.clipboard.writeText(plainText);
+        return { ok: true, message: SHEET_COPY_FALLBACK_MSG };
+      } catch {
+        return {
+          ok: false,
+          message: 'コピーできません。クリップボードの利用許可を確認してください。'
+        };
+      }
+    }
+
+    return {
+      ok: false,
+      message: 'コピーできません。クリップボードの利用許可を確認してください。'
+    };
   }
 
   // --- Navigation & Android Back support ---
@@ -1397,7 +1450,10 @@ export function createAppController(overrides = {}) {
         session.searchQuery = q;
       },
       onNewNote: () => showEditorScreen(null, null),
-      onOpenNote: (idHex) => showEditorScreen(idHex, null),
+      onOpenNote: (idHex) =>
+        showEditorScreen(idHex, null, {
+          searchQuery: session.searchQuery && session.searchQuery.length > 0 ? session.searchQuery : ''
+        }),
       onOpenGenerator: () => {
         generatorReturnRoute = 'list';
         showGeneratorScreen(false);
@@ -1461,7 +1517,7 @@ export function createAppController(overrides = {}) {
     });
   }
 
-  function showEditorScreen(noteIdHex, draft = null, { notice = null } = {}) {
+  function showEditorScreen(noteIdHex, draft = null, { notice = null, searchQuery = '' } = {}) {
     if (session.state !== 'unlocked' || !session.data || !session.hasExclusiveLock()) {
       session.lock({ reason: 'guard' });
       return;
@@ -1478,6 +1534,7 @@ export function createAppController(overrides = {}) {
       note,
       draft,
       initialNotice: notice,
+      searchQuery: !draft && typeof searchQuery === 'string' ? searchQuery : '',
       onDraftChange: (nextDraft) => {
         editorDraft = nextDraft;
       },
@@ -1648,6 +1705,7 @@ export function createAppController(overrides = {}) {
           fullText,
           '全文をコピーしました。自動では消えません。貼り付け後はクリップボードにご注意ください。'
         ),
+      onCopySheet: (fullText) => writeClipboardSheet(fullText, buildSheetCopyHtml(fullText)),
       onOpenGeneratorInsert: (currentDraft) => {
         if (isCommitting()) return;
         editorDraft = currentDraft;

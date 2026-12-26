@@ -1,5 +1,5 @@
 /**
- * My Memo v1.0.5 — In-Memory Search, Normalization, Sorting & Display Helpers
+ * My Memo v1.1.0 — In-Memory Search, Normalization, Sorting & Display Helpers
  * Follows Design Sections 3.3, 4.2, 4.3:
  * - ASCII A-Z -> a-z folding ONLY (preserves Japanese, full/half-width, spaces, symbols, exact positions)
  * - No persistent search index; strictly operates on unlocked in-memory notes
@@ -163,6 +163,28 @@ export function searchNotes(notes, query) {
 }
 
 /**
+ * Finds all non-overlapping occurrences of `query` in `text` from start to end,
+ * using the same ASCII A-Z -> a-z folding as searchNotes (1-to-1 indices with original text).
+ * Returns an array of `{ index, length }`.
+ */
+export function findAllMatches(text, query) {
+  if (typeof text !== 'string' || typeof query !== 'string') return [];
+  if (text.length === 0 || query.length === 0) return [];
+  const foldedText = foldAsciiUpper(text);
+  const foldedQuery = foldAsciiUpper(query);
+  const qLen = foldedQuery.length;
+  const matches = [];
+  let pos = 0;
+  while (pos <= foldedText.length - qLen) {
+    const idx = foldedText.indexOf(foldedQuery, pos);
+    if (idx === -1) break;
+    matches.push({ index: idx, length: qLen });
+    pos = idx + qLen;
+  }
+  return matches;
+}
+
+/**
  * Builds the exact full-note copy string per Design 4.3:
  * - Both non-empty -> title + LF + body
  * - Only one non-empty -> that field verbatim (preserving leading/trailing spaces & newlines)
@@ -174,4 +196,25 @@ export function buildFullCopyText(title, body) {
   if (t.length === 0 && b.length === 0) return null;
   if (t.length > 0 && b.length > 0) return `${t}\n${b}`;
   return t.length > 0 ? t : b;
+}
+
+function escapeHtmlCell(str) {
+  return str
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+/**
+ * Converts plain full-note copy text into an HTML table where each LF-delimited line
+ * becomes one table row (`<tr><td>...</td></tr>`), preserving empty lines and escaping & < > ".
+ * Returns null if input is empty or not a string.
+ */
+export function buildSheetCopyHtml(fullText) {
+  if (typeof fullText !== 'string' || fullText.length === 0) return null;
+  const normalized = fullText.replace(/\r\n?/g, '\n');
+  const lines = normalized.split('\n');
+  const rows = lines.map((line) => `<tr><td>${escapeHtmlCell(line)}</td></tr>`).join('');
+  return `<table><tbody>${rows}</tbody></table>`;
 }

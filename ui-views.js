@@ -1,5 +1,5 @@
 /**
- * My Memo v1.0.5 — UI View Renderers & Foreground Modal Dialogs
+ * My Memo v1.1.0 — UI View Renderers & Foreground Modal Dialogs
  * All user strings are rendered strictly via textContent / TextNodes (never innerHTML).
  * Envelope A (passphrase) only.
  */
@@ -15,16 +15,17 @@ import {
 } from './generator.js';
 import {
   buildFullCopyText,
+  findAllMatches,
   formatTimestamp,
   getNoteHeading,
   searchNotes
 } from './search.js';
 import { formatWaitDuration } from './session.js';
 
-export const APP_VERSION = '1.0.5';
+export const APP_VERSION = '1.1.0';
 export const APP_CREDIT = 'Made by YUU';
 // Configured at publish time; empty string displays "公開URLは未設定です" per Design 4.5
-export const PUBLIC_URL = '';
+export const PUBLIC_URL = 'https://yuuuh26.github.io/my-memo/';
 
 const SECURITY_BOUNDARY_NOTE =
   '改変された配布物の実行、解除中の端末操作、OS・キーボード（IME）の入力履歴、画面撮影、コピー先や外部ファイル保存先の管理まではPWAで保証できません。';
@@ -1430,15 +1431,107 @@ export function renderListView(
 
 // --- Screen 7: Note Editor ---
 
+/**
+ * Best-effort scroll of a textarea so that `charIndex` is brought into view.
+ * Defensive against minimal DOM environments (tests) where layout metrics are absent.
+ */
+function scrollTextareaToIndex(textarea, charIndex) {
+  try {
+    if (
+      !textarea ||
+      typeof textarea.value !== 'string' ||
+      typeof textarea.scrollHeight !== 'number' ||
+      typeof textarea.clientHeight !== 'number' ||
+      !Number.isFinite(textarea.scrollHeight) ||
+      !Number.isFinite(textarea.clientHeight) ||
+      textarea.scrollHeight <= textarea.clientHeight
+    ) {
+      return;
+    }
+
+    const text = textarea.value;
+    const clampedIdx = Math.max(0, Math.min(charIndex, text.length));
+
+    let fontSize = 16;
+    let paddingTop = 10;
+    let paddingBottom = 10;
+    let paddingLeft = 10;
+    let paddingRight = 10;
+    if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+      const cs = window.getComputedStyle(textarea);
+      if (cs) {
+        const parsedFs = parseFloat(cs.fontSize);
+        if (Number.isFinite(parsedFs) && parsedFs > 0) fontSize = parsedFs;
+        const pt = parseFloat(cs.paddingTop);
+        if (Number.isFinite(pt) && pt >= 0) paddingTop = pt;
+        const pb = parseFloat(cs.paddingBottom);
+        if (Number.isFinite(pb) && pb >= 0) paddingBottom = pb;
+        const pl = parseFloat(cs.paddingLeft);
+        if (Number.isFinite(pl) && pl >= 0) paddingLeft = pl;
+        const pr = parseFloat(cs.paddingRight);
+        if (Number.isFinite(pr) && pr >= 0) paddingRight = pr;
+      }
+    }
+
+    const clientWidth =
+      typeof textarea.clientWidth === 'number' && textarea.clientWidth > 0
+        ? textarea.clientWidth
+        : 0;
+    const contentWidth = Math.max(fontSize, clientWidth - paddingLeft - paddingRight);
+    const emPerLine = clientWidth > 0 ? Math.max(1, contentWidth / fontSize) : Infinity;
+
+    let totalVisualRows = 0;
+    let rowsBefore = 0;
+    let lineStart = 0;
+    const len = text.length;
+    while (lineStart <= len) {
+      let nl = text.indexOf('\n', lineStart);
+      if (nl === -1) nl = len;
+      let lineEm = 0;
+      let beforeEm = 0;
+      const matchInLine = clampedIdx >= lineStart && clampedIdx <= nl;
+      for (let i = lineStart; i < nl; i++) {
+        const w = text.charCodeAt(i) > 0x7f ? 1 : 0.58;
+        if (matchInLine && i < clampedIdx) {
+          beforeEm += w;
+        }
+        lineEm += w;
+      }
+      const lineRows =
+        emPerLine === Infinity ? 1 : Math.max(1, Math.ceil(lineEm / emPerLine));
+      if (matchInLine) {
+        const intraRow = emPerLine === Infinity ? 0 : Math.floor(beforeEm / emPerLine);
+        rowsBefore = totalVisualRows + Math.min(intraRow, lineRows - 1);
+      }
+      totalVisualRows += lineRows;
+      if (nl === len) break;
+      lineStart = nl + 1;
+    }
+
+    const innerHeight = Math.max(1, textarea.scrollHeight - paddingTop - paddingBottom);
+    const rowHeight = innerHeight / Math.max(1, totalVisualRows);
+    const estimatedY = paddingTop + rowsBefore * rowHeight;
+    const maxScroll = Math.max(0, textarea.scrollHeight - textarea.clientHeight);
+    textarea.scrollTop = Math.max(
+      0,
+      Math.min(maxScroll, Math.round(estimatedY - textarea.clientHeight * 0.35))
+    );
+  } catch {
+    // Ignore scroll errors in minimal DOM or restricted environments
+  }
+}
+
 export function renderEditorView(
   root,
   {
     note,
     draft,
     initialNotice = null,
+    searchQuery = '',
     onSave,
     onDelete,
     onCopyFull,
+    onCopySheet = null,
     onOpenGeneratorInsert,
     onBack,
     onLock,
@@ -1514,10 +1607,87 @@ export function renderEditorView(
     text: '全文コピー'
   });
 
+  const copySheetBtn = el('button', {
+    type: 'button',
+    className: 'btn-secondary',
+    text: '表計算用コピー'
+  });
+
   const genBtn = el('button', {
     type: 'button',
     className: 'btn-secondary',
     text: 'パスワード生成'
+  });
+
+  // Search match navigation state & bar (only active when opened with searchQuery and without draft)
+  const activeSearchQuery = !draft && typeof searchQuery === 'string' ? searchQuery : '';
+  let bodyMatches = activeSearchQuery ? findAllMatches(bodyInput.value, activeSearchQuery) : [];
+  let currentMatchIdx = bodyMatches.length > 0 ? 0 : -1;
+
+  const matchCountLabel = el('span', { className: 'match-nav-count' });
+  const matchPrevBtn = el('button', {
+    type: 'button',
+    className: 'btn-secondary btn-match-nav',
+    text: '前へ',
+    'aria-label': '前の一致へ移動'
+  });
+  const matchNextBtn = el('button', {
+    type: 'button',
+    className: 'btn-secondary btn-match-nav',
+    text: '次へ',
+    'aria-label': '次の一致へ移動'
+  });
+  const matchNavBar = el(
+    'div',
+    {
+      className: 'match-nav-bar',
+      hidden: true,
+      role: 'region',
+      'aria-label': '検索一致ナビゲーション'
+    },
+    el(
+      'div',
+      { className: 'match-nav-info' },
+      el('span', { text: '検索一致' }),
+      matchCountLabel
+    ),
+    el('div', { className: 'match-nav-actions' }, matchPrevBtn, matchNextBtn)
+  );
+
+  function updateMatchNavUI() {
+    if (bodyMatches.length > 0) {
+      if (currentMatchIdx < 0) currentMatchIdx = 0;
+      if (currentMatchIdx >= bodyMatches.length) currentMatchIdx = bodyMatches.length - 1;
+      matchNavBar.hidden = false;
+      matchCountLabel.textContent = `${currentMatchIdx + 1} / ${bodyMatches.length}`;
+    } else {
+      currentMatchIdx = -1;
+      matchNavBar.hidden = true;
+      matchCountLabel.textContent = '';
+    }
+  }
+
+  function jumpToBodyMatch(targetIdx) {
+    if (bodyMatches.length === 0) return;
+    currentMatchIdx =
+      ((targetIdx % bodyMatches.length) + bodyMatches.length) % bodyMatches.length;
+    updateMatchNavUI();
+    const match = bodyMatches[currentMatchIdx];
+    if (typeof bodyInput.focus === 'function') bodyInput.focus();
+    if (typeof bodyInput.setSelectionRange === 'function') {
+      bodyInput.setSelectionRange(match.index, match.index + match.length);
+    }
+    scrollTextareaToIndex(bodyInput, match.index);
+  }
+
+  matchPrevBtn.addEventListener('click', () => {
+    if (!active || isSaving || bodyMatches.length === 0) return;
+    jumpToBodyMatch(currentMatchIdx - 1);
+  });
+
+  matchNextBtn.addEventListener('click', () => {
+    if (!active || isSaving || bodyMatches.length === 0) return;
+    jumpToBodyMatch(currentMatchIdx + 1);
   });
 
   const deleteBtn = el('button', {
@@ -1562,6 +1732,8 @@ export function renderEditorView(
     backBtn.disabled = disabled;
     genBtn.disabled = disabled;
     deleteBtn.disabled = disabled;
+    matchPrevBtn.disabled = disabled;
+    matchNextBtn.disabled = disabled;
   }
 
   function updateDirtyUI() {
@@ -1584,6 +1756,7 @@ export function renderEditorView(
     }
     const hasContent = titleInput.value.length > 0 || bodyInput.value.length > 0;
     copyBtn.disabled = isSaving || !hasContent;
+    copySheetBtn.disabled = isSaving || !hasContent;
     saveBtn.disabled = isSaving;
   }
 
@@ -1591,6 +1764,11 @@ export function renderEditorView(
     if (isSaving) return;
     // N08: Clear stale feedback (e.g. previous "保存済み" banner) once user edits again
     clearContainer(feedbackArea);
+    if (activeSearchQuery) {
+      // Recalculate body match count without moving selection or scroll during typing
+      bodyMatches = findAllMatches(bodyInput.value, activeSearchQuery);
+      updateMatchNavUI();
+    }
     isDirty = isExisting
       ? titleInput.value !== savedTitle || normalizeLineEndings(bodyInput.value) !== savedBody
       : titleInput.value.length > 0 || bodyInput.value.length > 0;
@@ -1685,6 +1863,19 @@ export function renderEditorView(
     feedbackArea.appendChild(renderMessageBox(res.ok ? 'ok' : 'error', res.message));
   });
 
+  copySheetBtn.addEventListener('click', async () => {
+    if (!active || isSaving || typeof onCopySheet !== 'function') return;
+    clearContainer(feedbackArea);
+    const fullText = buildFullCopyText(titleInput.value, bodyInput.value);
+    if (fullText === null) {
+      feedbackArea.appendChild(renderMessageBox('error', 'コピーする内容がありません。'));
+      return;
+    }
+    const res = await onCopySheet(fullText);
+    if (!active) return;
+    feedbackArea.appendChild(renderMessageBox(res.ok ? 'ok' : 'error', res.message));
+  });
+
   genBtn.addEventListener('click', () => {
     if (!active || isSaving) return;
     const selStart = Number.isInteger(bodyInput.selectionStart)
@@ -1710,8 +1901,8 @@ export function renderEditorView(
 
   root.appendChild(topbar);
 
-  const main = el('main', { className: 'page-main' });
-  const card = el('section', { className: 'card' });
+  const main = el('main', { className: 'page-main page-main-editor' });
+  const card = el('section', { className: 'card editor-card' });
 
   card.appendChild(datesRow);
   card.appendChild(unsavedHint);
@@ -1719,21 +1910,30 @@ export function renderEditorView(
   card.appendChild(
     el(
       'div',
-      { className: 'field' },
+      { className: 'field editor-title-field' },
       el('label', { className: 'field-label', for: 'note-title-input', text: 'タイトル（任意）' }),
       titleInput
     )
   );
+  card.appendChild(matchNavBar);
   card.appendChild(
     el(
       'div',
-      { className: 'field' },
+      { className: 'field editor-body-field' },
       el('label', { className: 'field-label', for: 'note-body-input', text: '本文' }),
       bodyInput
     )
   );
 
-  const btnRow = el('div', { className: 'btn-row' }, saveBtn, copyBtn, genBtn, deleteBtn);
+  const btnRow = el(
+    'div',
+    { className: 'btn-row editor-actions' },
+    saveBtn,
+    copyBtn,
+    copySheetBtn,
+    genBtn,
+    deleteBtn
+  );
   card.appendChild(btnRow);
 
   main.appendChild(card);
@@ -1745,6 +1945,22 @@ export function renderEditorView(
     if (typeof bodyInput.focus === 'function') bodyInput.focus();
     if (typeof bodyInput.setSelectionRange === 'function') {
       bodyInput.setSelectionRange(draft.cursorAfterInsert, draft.cursorAfterInsert);
+    }
+  } else if (activeSearchQuery) {
+    if (bodyMatches.length > 0) {
+      jumpToBodyMatch(0);
+    } else {
+      const titleMatches = findAllMatches(titleInput.value, activeSearchQuery);
+      if (titleMatches.length > 0) {
+        const firstTitleMatch = titleMatches[0];
+        if (typeof titleInput.focus === 'function') titleInput.focus();
+        if (typeof titleInput.setSelectionRange === 'function') {
+          titleInput.setSelectionRange(
+            firstTitleMatch.index,
+            firstTitleMatch.index + firstTitleMatch.length
+          );
+        }
+      }
     }
   } else if (!isExisting && typeof bodyInput.focus === 'function') {
     bodyInput.focus();
@@ -1828,6 +2044,11 @@ export function renderGeneratorView(
     '紛らわしい文字を除く (0 O 1 l I)',
     DEFAULT_GENERATOR_OPTIONS.excludeConfusing
   );
+  const ckLeadingDigits = makeCheck(
+    'gen-leading-digits',
+    '先頭4文字を数字のみにする',
+    DEFAULT_GENERATOR_OPTIONS.leadingDigits
+  );
 
   const copyBtn = el('button', {
     type: 'button',
@@ -1853,7 +2074,15 @@ export function renderGeneratorView(
     if (insertBtn) insertBtn.disabled = true;
   }
 
-  for (const ctrl of [lenInput, ckUpper.cb, ckLower.cb, ckDigits.cb, ckSymbols.cb, ckExclude.cb]) {
+  for (const ctrl of [
+    lenInput,
+    ckUpper.cb,
+    ckLower.cb,
+    ckDigits.cb,
+    ckSymbols.cb,
+    ckExclude.cb,
+    ckLeadingDigits.cb
+  ]) {
     ctrl.addEventListener('change', () => {
       clearResult();
       clearContainer(feedbackArea);
@@ -1876,7 +2105,8 @@ export function renderGeneratorView(
           lower: ckLower.cb.checked,
           digits: ckDigits.cb.checked,
           symbols: ckSymbols.cb.checked,
-          excludeConfusing: ckExclude.cb.checked
+          excludeConfusing: ckExclude.cb.checked,
+          leadingDigits: ckLeadingDigits.cb.checked
         });
         currentPassword = res.password;
         onResultChange(currentPassword);
@@ -1931,6 +2161,7 @@ export function renderGeneratorView(
     el('div', { className: 'option-grid' }, ckUpper.row, ckLower.row, ckDigits.row, ckSymbols.row)
   );
   card.appendChild(ckExclude.row);
+  card.appendChild(ckLeadingDigits.row);
   card.appendChild(el('div', { className: 'btn-row' }, genBtn));
   card.appendChild(outputBox);
   card.appendChild(feedbackArea);

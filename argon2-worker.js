@@ -1,4 +1,4 @@
-/* My Memo v1.0.5 — Dedicated Argon2id Web Worker
+/* My Memo v1.1.0 — Dedicated Argon2id Web Worker
  * Executes Argon2id serially using the vendored hash-wasm UMD bundle.
  * Strictly enforces Suite 1 fixed KDF parameters (v=0x13, m=262144 KiB, t=3, p=1, out=32 B).
  */

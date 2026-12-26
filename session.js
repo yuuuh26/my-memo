@@ -1,5 +1,5 @@
 /**
- * My Memo v1.0.5 — Session State Machine, Failure Backoff, Auto-Lock & Destruction Order
+ * My Memo v1.1.0 — Session State Machine, Failure Backoff, Auto-Lock & Destruction Order
  * Implements Design Chapter 7 (Envelope A & restoreA only, no Envelope B).
  */
 

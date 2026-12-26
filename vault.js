@@ -1,5 +1,5 @@
 /**
- * My Memo v1.0.5 — Vault Domain Operations
+ * My Memo v1.1.0 — Vault Domain Operations
  * Implements Design Chapters 1, 2, 3, 4.6 (Envelope A only, fixed Suite 1 KDF).
  * Completely independent of DOM / UI so it runs identically in Browser and Node tests.
  */
