@@ -1,9 +1,9 @@
 /**
- * My Memo v1.1.0 — In-Memory Search, Normalization, Sorting & Display Helpers
+ * My Memo v1.2.0 — In-Memory Search, Normalization, Sorting & Display Helpers
  * Follows Design Sections 3.3, 4.2, 4.3:
  * - ASCII A-Z -> a-z folding ONLY (preserves Japanese, full/half-width, spaces, symbols, exact positions)
  * - No persistent search index; strictly operates on unlocked in-memory notes
- * - Sort order: updatedAt DESC, createdAt DESC, noteId raw bytes ASC
+ * - Sort order: pinned first, manual rank ASC, updatedAt DESC, createdAt DESC, noteId raw bytes ASC
  */
 
 import { compareBytes } from './core-format.js';
@@ -14,19 +14,12 @@ import { compareBytes } from './core-format.js';
  */
 export function foldAsciiUpper(str) {
   if (typeof str !== 'string' || str.length === 0) return '';
-  let out = '';
-  for (let i = 0; i < str.length; i++) {
-    const c = str.charCodeAt(i);
-    if (c >= 0x41 && c <= 0x5a) {
-      out += String.fromCharCode(c + 0x20);
-    } else {
-      out += str[i];
-    }
-  }
-  return out;
+  return str.replace(/[A-Z]+/g, part => part.toLowerCase());
 }
 
-export function compareNotes(a, b) {
+function comparePosition(a, b) {
+  const rank = (a.rank ?? 0) - (b.rank ?? 0);
+  if (rank) return rank;
   if (b.updatedAt !== a.updatedAt) {
     return b.updatedAt - a.updatedAt;
   }
@@ -34,6 +27,28 @@ export function compareNotes(a, b) {
     return b.createdAt - a.createdAt;
   }
   return compareBytes(a.noteId, b.noteId);
+}
+
+export function compareNotes(a, b) {
+  return Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || comparePosition(a, b);
+}
+
+// Rank the whole list on a move so later edits cannot undo manual ordering.
+// Swapping within the group preserves the underlying positions when pins are removed.
+export function organizeNotes(notes, idHex, action) {
+  const note = notes.find(n => n.idHex === idHex);
+  if (!note) throw new Error('対象のメモが見つかりません。');
+  if (action === 'pinned' || action === 'favorite') {
+    return notes.map(n => n === note ? { ...n, [action]: !n[action] } : n);
+  }
+  const order = notes.slice().sort(comparePosition);
+  const group = order.filter(n => Boolean(n.pinned) === Boolean(note.pinned));
+  const other = group[group.indexOf(note) + (action === 'up' ? -1 : 1)];
+  if (!other || (action !== 'up' && action !== 'down')) throw new Error('この位置には移動できません。');
+  const i = order.indexOf(note);
+  const j = order.indexOf(other);
+  [order[i], order[j]] = [order[j], order[i]];
+  return order.map((n, index) => ({ ...n, rank: index + 1 }));
 }
 
 export function sortNotes(notes) {
@@ -65,7 +80,7 @@ export function getNoteHeading(note) {
       isEmptyFirstLine: false
     };
   }
-  const firstLine = (note.body || '').split('\n')[0] || '';
+  const firstLine = (note.body || '').split('\n', 1)[0] || '';
   if (firstLine.trim().length > 0) {
     return {
       text: firstLine,

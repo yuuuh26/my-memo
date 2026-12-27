@@ -1,5 +1,5 @@
 /**
- * My Memo v1.1.0 — UI View Renderers & Foreground Modal Dialogs
+ * My Memo v1.2.0 — UI View Renderers & Foreground Modal Dialogs
  * All user strings are rendered strictly via textContent / TextNodes (never innerHTML).
  * Envelope A (passphrase) only.
  */
@@ -22,7 +22,7 @@ import {
 } from './search.js';
 import { formatWaitDuration } from './session.js';
 
-export const APP_VERSION = '1.1.0';
+export const APP_VERSION = '1.2.0';
 export const APP_CREDIT = 'Made by YUU';
 // Configured at publish time; empty string displays "公開URLは未設定です" per Design 4.5
 export const PUBLIC_URL = 'https://yuuuh26.github.io/my-memo/';
@@ -1122,10 +1122,28 @@ export function renderErrorView(
 
 // --- Screen 6: Note List & Search ---
 
+function listIcon(kind) {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('aria-hidden', 'true');
+  const path = document.createElementNS(svg.namespaceURI, 'path');
+  path.setAttribute('d', {
+    pinned: 'M8 3h8l-1 8 3 3v1H6v-1l3-3zM12 15v6',
+    favorite: 'M12 3l2.8 5.8 6.4.9-4.6 4.5 1.1 6.4-5.7-3-5.7 3 1.1-6.4-4.6-4.5 6.4-.9z',
+    up: 'M12 20V4M5 11l7-7 7 7',
+    down: 'M12 4v16M5 13l7 7 7-7'
+  }[kind]);
+  svg.appendChild(path);
+  return svg;
+}
+
 export function renderListView(
   root,
   {
     notes,
+    favoritesOnly,
+    onFilterChange,
+    onOrganize,
     searchQuery,
     notice,
     secondaryNotice = null,
@@ -1262,7 +1280,45 @@ export function renderListView(
     }
   }
 
-  function buildNoteListItem(item) {
+  let moving = false;
+  let writing = false;
+  const filterBtn = el('button', {
+    type: 'button', className: 'btn-ghost favorite-filter', text: '★ お気に入り',
+    onClick: () => {
+      favoritesOnly = !favoritesOnly;
+      onFilterChange(favoritesOnly);
+      renderResults(searchInput.value);
+    }
+  });
+  const moveBtn = el('button', {
+    type: 'button', className: 'btn-ghost move-mode', text: '並べ替え',
+    onClick: () => {
+      moving = !moving;
+      renderResults(searchInput.value);
+    }
+  });
+  const moveHint = el('div', { className: 'small-note move-hint' });
+  const actionStatus = el('div', { role: 'status', className: 'action-status' });
+
+  async function changeList(note, action) {
+    if (writing || !active) return;
+    writing = true;
+    actionStatus.textContent = '';
+    main.inert = true;
+    try {
+      const next = await onOrganize(note.idHex, action);
+      if (!active || !next) return;
+      notes = next;
+      renderResults(searchInput.value, note.idHex, action);
+    } catch {
+      if (active) actionStatus.textContent = '表示設定を保存できませんでした。もう一度お試しください。';
+    } finally {
+      if (active) main.inert = false;
+      writing = false;
+    }
+  }
+
+  function buildNoteListItem(item, previous, next) {
     const headingInfo = getNoteHeading(item.note);
     const headingDiv = el('div', { className: 'note-card-heading' });
     if (headingInfo.usesTitle && item.titleMatch) {
@@ -1279,7 +1335,7 @@ export function renderListView(
     const btn = el('button', {
       type: 'button',
       className: 'note-card-btn',
-      onClick: () => onOpenNote(item.note.idHex)
+      onClick: () => { if (!writing) onOpenNote(item.note.idHex); }
     });
     btn.appendChild(headingDiv);
 
@@ -1300,16 +1356,42 @@ export function renderListView(
       )
     );
 
-    return el('li', null, btn);
+    const n = item.note;
+    const actions = el('div', { className: 'note-tools' });
+    function tool(kind, label, disabled = false) {
+      const toggle = kind === 'pinned' || kind === 'favorite';
+      const control = el('button', {
+        type: 'button', className: 'note-tool ' + kind, disabled, title: label,
+        'aria-label': label, 'aria-pressed': toggle ? String(Boolean(n[kind])) : null,
+        onClick: () => changeList(n, kind)
+      }, listIcon(kind));
+      actions.appendChild(control);
+    }
+    if (moving) {
+      tool('up', '上へ移動', !previous || Boolean(previous.note.pinned) !== Boolean(n.pinned));
+      tool('down', '下へ移動', !next || Boolean(next.note.pinned) !== Boolean(n.pinned));
+    } else {
+      tool('pinned', n.pinned ? 'ピン留めを解除' : 'ピン留め');
+      tool('favorite', n.favorite ? 'お気に入りから外す' : 'お気に入りに追加');
+    }
+    return el('li', { className: n.pinned ? 'note-row is-pinned' : 'note-row' }, btn, actions);
   }
 
-  function renderResults(q) {
+  function renderResults(q, focusId = null, action = null) {
     cancelPendingChunk();
     const myGen = ++renderGen;
     clearContainer(resultsContainer);
     let matches;
     try {
-      matches = searchNotes(notes, q);
+      if (q || favoritesOnly || notes.length < 2) moving = false;
+      filterBtn.setAttribute('aria-pressed', String(favoritesOnly));
+      moveBtn.hidden = notes.length < 2 || Boolean(q) || favoritesOnly;
+      moveBtn.textContent = moving ? '完了' : '並べ替え';
+      moveBtn.setAttribute('aria-pressed', String(moving));
+      filterBtn.hidden = moving;
+      moveHint.hidden = !moving;
+      moveHint.textContent = '↑ ↓ で移動すると自動保存します。ピン留めしたメモは上段で並べ替えられます。';
+      matches = searchNotes(favoritesOnly ? notes.filter(n => n.favorite) : notes, q);
     } catch {
       countLabel.textContent = '';
       resultsContainer.appendChild(
@@ -1318,7 +1400,7 @@ export function renderListView(
       return;
     }
 
-    if (q.length > 0) {
+    if (favoritesOnly || q.length > 0) {
       countLabel.textContent = `一致：${matches.length}件 / 全${notes.length}件`;
     } else {
       countLabel.textContent = `全${notes.length}件`;
@@ -1343,7 +1425,7 @@ export function renderListView(
 
     if (matches.length === 0) {
       resultsContainer.appendChild(
-        el('div', { className: 'empty-state' }, el('p', { text: '一致するメモがありません' }))
+        el('div', { className: 'empty-state' }, el('p', { text: favoritesOnly && !q ? '☆ を押すと、ここにメモが表示されます。' : '一致するメモがありません' }))
       );
       return;
     }
@@ -1356,7 +1438,17 @@ export function renderListView(
       if (myGen !== renderGen) return;
       const end = Math.min(offset + CHUNK_SIZE, matches.length);
       for (let i = offset; i < end; i++) {
-        ul.appendChild(buildNoteListItem(matches[i]));
+        const row = buildNoteListItem(matches[i], matches[i - 1], matches[i + 1]);
+        ul.appendChild(row);
+        if (matches[i].note.idHex === focusId) {
+          requestAnimationFrame(() => {
+            if (!active || myGen !== renderGen) return;
+            const target = row.querySelector('.' + action);
+            (target.disabled ? row.querySelector('.note-tool:enabled') || row.firstChild : target)
+              .focus({ preventScroll: true });
+            row.scrollIntoView({ block: 'nearest' });
+          });
+        }
       }
       offset = end;
       if (offset < matches.length) {
@@ -1404,6 +1496,9 @@ export function renderListView(
       })
     )
   );
+  main.appendChild(el('div', { className: 'list-options', hidden: !notes.length },
+    filterBtn, moveBtn, moveHint));
+  main.appendChild(actionStatus);
   main.appendChild(resultsContainer);
   main.appendChild(renderFooter());
   root.appendChild(main);
@@ -1531,6 +1626,8 @@ export function renderEditorView(
     onSave,
     onDelete,
     onCopyFull,
+    onCopyPart,
+    onReadClipboard,
     onCopySheet = null,
     onOpenGeneratorInsert,
     onBack,
@@ -1594,6 +1691,87 @@ export function renderEditorView(
     spellcheck: 'false'
   });
   bodyInput.value = initialBody;
+  document.documentElement.classList.add('memo-editing');
+  const count = el('span', { className: 'body-count', 'aria-live': 'off' });
+  const pasteStatus = el('div', { className: 'paste-status', role: 'status' });
+  let revision = 0;
+  let reading = false;
+  const pasteBtn = el('button', {
+    type: 'button', className: 'btn-ghost paste-text', text: '貼り付け',
+    title: 'クリップボードの文字を本文のカーソル位置に挿入'
+  });
+
+  function lengthLabel(str) {
+    // Count Unicode code points without allocating a large array of characters.
+    let size = 0;
+    for (const ch of str) size++;
+    return size.toLocaleString('ja-JP') + '文字';
+  }
+
+  function pasteAtSelection(text) {
+    const start = bodyInput.selectionStart;
+    const end = bodyInput.selectionEnd;
+    const before = bodyInput.value.slice(0, start);
+    const after = bodyInput.value.slice(end);
+    const value = normalizeLineEndings(text);
+    return { before, after, value, expected: before + value + after };
+  }
+
+  function checkInsertion(paste) {
+    const { before, after, value, expected } = paste;
+    const actual = bodyInput.value;
+    // Leave normal browser paste & undo alone. Repair only a truncated insertion
+    // with identical surrounding text and a known, complete clipboard payload.
+    if (actual !== expected && actual.startsWith(before) && actual.endsWith(after) &&
+        actual.length >= before.length + after.length &&
+        value.startsWith(actual.slice(before.length, actual.length - after.length))) {
+      bodyInput.setRangeText(value, before.length, actual.length - after.length, 'end');
+    }
+    handleFieldInput();
+    pasteStatus.textContent = bodyInput.value === expected
+      ? lengthLabel(value) + 'を貼り付けました'
+      : '貼り付けた内容が一致しません。保存前に末尾を確認してください。';
+  }
+
+  let nativePaste = null;
+  bodyInput.addEventListener('paste', (event) => {
+    if (!active || isSaving || event.defaultPrevented) return;
+    const text = event.clipboardData?.getData('text/plain');
+    if (!text) return;
+    const pending = pasteAtSelection(text);
+    nativePaste = pending;
+    setTimeout(() => {
+      if (nativePaste === pending) nativePaste = null;
+    }, 0);
+  });
+  pasteBtn.addEventListener('click', async () => {
+    if (!active || isSaving || reading) return;
+    const requested = revision;
+    const start = bodyInput.selectionStart;
+    const end = bodyInput.selectionEnd;
+    reading = pasteBtn.disabled = true;
+    try {
+      const text = await onReadClipboard();
+      if (!active || isSaving || text === null) return;
+      if (revision !== requested || bodyInput.selectionStart !== start || bodyInput.selectionEnd !== end) {
+        pasteStatus.textContent = '編集位置が変わりました。もう一度貼り付けてください。';
+        return;
+      }
+      if (!text) {
+        pasteStatus.textContent = 'クリップボードに文字がありません。';
+        return;
+      }
+      const paste = pasteAtSelection(text);
+      bodyInput.focus();
+      bodyInput.setRangeText(paste.value, start, end, 'end');
+      checkInsertion(paste);
+    } catch {
+      if (active) pasteStatus.textContent = '読み取れません。本文を長押しして貼り付けてください。';
+    } finally {
+      reading = false;
+      if (active) pasteBtn.disabled = isSaving;
+    }
+  });
 
   const saveBtn = el('button', {
     type: 'button',
@@ -1605,6 +1783,62 @@ export function renderEditorView(
     type: 'button',
     className: 'btn-secondary',
     text: '全文コピー'
+  });
+
+  // Keep each piece small for destinations with per-paste limits. Never
+  // split a surrogate pair. Only this editor owns the current selection.
+  const partSize = 1000;
+  const parts = el('div', { className: 'copy-parts', hidden: true });
+  const splitBtn = el('button', {
+    type: 'button', className: 'btn-secondary', text: '分割コピー',
+    'aria-expanded': 'false'
+  });
+  function closeParts() {
+    parts.hidden = true;
+    clearContainer(parts);
+    splitBtn.setAttribute('aria-expanded', 'false');
+  }
+  splitBtn.addEventListener('click', () => {
+    if (!active || isSaving) return;
+    if (!parts.hidden) return closeParts();
+    const text = buildFullCopyText(titleInput.value, bodyInput.value);
+    if (!text) return;
+    const chunks = [];
+    let start = 0;
+    let size = 0;
+    let pos = 0;
+    for (const ch of text) {
+      pos += ch.length;
+      if (++size === partSize) {
+        chunks.push(text.slice(start, pos));
+        start = pos;
+        size = 0;
+      }
+    }
+    if (start < text.length) chunks.push(text.slice(start));
+    const select = el('select', { 'aria-label': 'コピーする範囲' });
+    chunks.forEach((chunk, i) => select.appendChild(el('option', {
+      text: (i + 1) + ' / ' + chunks.length + '（' + lengthLabel(chunk) + '）'
+    })));
+    const result = el('div', { role: 'status', className: 'small-note' });
+    const copy = el('button', { type: 'button', className: 'btn-primary', text: 'この部分をコピー' });
+    copy.addEventListener('click', async () => {
+      if (!active || isSaving || copy.disabled) return;
+      const index = select.selectedIndex;
+      copy.disabled = select.disabled = true;
+      const res = await onCopyPart(chunks[index]);
+      if (!active || !parts.contains(copy)) return;
+      copy.disabled = select.disabled = false;
+      result.textContent = res.ok ? (index + 1) + ' / ' + chunks.length +
+        ' をコピーしました。' + (index + 1 < chunks.length ? '貼り付けてから次をコピーしてください。' : '最後の部分です。') : res.message;
+      if (res.ok && index + 1 < chunks.length) select.selectedIndex = index + 1;
+    });
+    parts.append(el('div', { className: 'small-note',
+      text: '全文を1,000文字ずつ順にコピーできます。クリップボードからは自動で消えません。' }),
+      el('div', { className: 'part-row' }, select, copy), result);
+    parts.hidden = false;
+    splitBtn.setAttribute('aria-expanded', 'true');
+    parts.scrollIntoView({ block: 'nearest' });
   });
 
   const copySheetBtn = el('button', {
@@ -1729,6 +1963,9 @@ export function renderEditorView(
     titleInput.readOnly = disabled;
     bodyInput.disabled = disabled;
     bodyInput.readOnly = disabled;
+    pasteBtn.disabled = disabled || reading;
+    splitBtn.disabled = disabled;
+    if (disabled) closeParts();
     backBtn.disabled = disabled;
     genBtn.disabled = disabled;
     deleteBtn.disabled = disabled;
@@ -1757,11 +1994,16 @@ export function renderEditorView(
     const hasContent = titleInput.value.length > 0 || bodyInput.value.length > 0;
     copyBtn.disabled = isSaving || !hasContent;
     copySheetBtn.disabled = isSaving || !hasContent;
+    splitBtn.hidden = titleInput.value.length + bodyInput.value.length < partSize;
+    count.textContent = lengthLabel(bodyInput.value);
     saveBtn.disabled = isSaving;
   }
 
   function handleFieldInput() {
-    if (isSaving) return;
+    if (!active || isSaving) return;
+    revision++;
+    pasteStatus.textContent = '';
+    if (!parts.hidden) closeParts();
     // N08: Clear stale feedback (e.g. previous "保存済み" banner) once user edits again
     clearContainer(feedbackArea);
     if (activeSearchQuery) {
@@ -1783,7 +2025,13 @@ export function renderEditorView(
   }
 
   titleInput.addEventListener('input', handleFieldInput);
-  bodyInput.addEventListener('input', handleFieldInput);
+  bodyInput.addEventListener('input', event => {
+    const pending = nativePaste;
+    nativePaste = null;
+    if (!active || isSaving) return;
+    if (pending && event.inputType === 'insertFromPaste') checkInsertion(pending);
+    else handleFieldInput();
+  });
 
   async function doSave() {
     if (!active || isSaving) return false;
@@ -1858,9 +2106,39 @@ export function renderEditorView(
       feedbackArea.appendChild(renderMessageBox('error', 'コピーする内容がありません。'));
       return;
     }
+    const requested = revision;
     const res = await onCopyFull(fullText);
-    if (!active) return;
-    feedbackArea.appendChild(renderMessageBox(res.ok ? 'ok' : 'error', res.message));
+    if (!active || requested !== revision) return;
+    const notice = renderMessageBox(res.ok ? 'ok' : 'error',
+      res.ok ? lengthLabel(fullText) + '。' + res.message : res.message);
+    feedbackArea.appendChild(notice);
+    if (!res.ok) return;
+    const verify = el('button', {
+      type: 'button', className: 'btn-ghost check-copy', text: 'コピー内容を照合',
+      title: 'クリップボードの文字と全文を比較'
+    });
+    notice.appendChild(verify);
+    verify.addEventListener('click', async () => {
+      if (!active || isSaving || requested !== revision) return;
+      verify.disabled = true;
+      let message, kind = 'warn';
+      try {
+        const actual = await onReadClipboard();
+        if (actual === null) return;
+        if (normalizeLineEndings(actual) === normalizeLineEndings(fullText)) {
+          kind = 'ok';
+          message = 'クリップボードと全文が一致しました（' + lengthLabel(fullText) + '）。';
+        } else {
+          message = 'クリップボードの内容が全文と一致しません。' +
+            (splitBtn.hidden ? 'もう一度コピーしてください。' : '「分割コピー」をお試しください。');
+        }
+      } catch {
+        message = 'クリップボードを読み取れず照合できませんでした。貼り付け先で末尾を確認してください。';
+      }
+      if (active && requested === revision && feedbackArea.contains(notice)) {
+        notice.replaceWith(renderMessageBox(kind, message));
+      }
+    });
   });
 
   copySheetBtn.addEventListener('click', async () => {
@@ -1920,7 +2198,10 @@ export function renderEditorView(
     el(
       'div',
       { className: 'field editor-body-field' },
-      el('label', { className: 'field-label', for: 'note-body-input', text: '本文' }),
+      el('div', { className: 'body-tools' },
+        el('label', { className: 'field-label', for: 'note-body-input', text: '本文' }),
+        count, pasteBtn),
+      pasteStatus,
       bodyInput
     )
   );
@@ -1930,11 +2211,13 @@ export function renderEditorView(
     { className: 'btn-row editor-actions' },
     saveBtn,
     copyBtn,
+    splitBtn,
     copySheetBtn,
     genBtn,
     deleteBtn
   );
   card.appendChild(btnRow);
+  card.appendChild(parts);
 
   main.appendChild(card);
   root.appendChild(main);
@@ -1972,6 +2255,9 @@ export function renderEditorView(
     saveNow: doSave,
     cleanup: () => {
       active = false;
+      nativePaste = null;
+      document.documentElement.classList.remove('memo-editing');
+      closeParts();
     }
   };
 }
@@ -2380,7 +2666,7 @@ export function renderBackupExportView(
   card.appendChild(
     renderMessageBox(
       'info',
-      `対象：保存済みメモ ${noteCount}件。復元にはこの書き出し時に入力したパスフレーズが必要です。平文の書き出しは行いません。`
+      `対象：保存済みメモ ${noteCount}件。復元にはこの書き出し時に入力したパスフレーズが必要です。平文の書き出しは行いません。並び順・ピン留め・お気に入りを含むファイルは、v1.2.0以降で復元してください。`
     )
   );
   card.appendChild(

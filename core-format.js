@@ -1,5 +1,5 @@
 /**
- * My Memo v1.1.0 — Binary Vault & Backup Format (v1 / Suite 1)
+ * My Memo v1.2.0 — Binary Vault & Backup Format (v1 / Suite 1)
  * Implements Design Chapters 1, 2, 10 with Override Decisions:
  * - Envelope A only (hasB MUST be 0; B=1 is rejected)
  * - Fixed Argon2id params: v=0x13, memory=262144 KiB, iterations=3, parallelism=1, salt=16 B, out=32 B
@@ -351,6 +351,17 @@ export function buildAadNote(fixedF, noteId) {
 }
 
 // --- Catalog I ---
+// Optional encrypted layout: ORG1 followed by rank and flags per ID in catalog order.
+// 4 + 56*n and the legacy 48*n bytes are disjoint, even before decryption.
+const ORG_TAG = 0x4f524731;
+const ORG_SIZE = 8;
+
+function catalogCount(extra) {
+  if (extra >= 0 && extra % CATALOG_ENTRY_SIZE === 0) return extra / CATALOG_ENTRY_SIZE;
+  const stride = CATALOG_ENTRY_SIZE + ORG_SIZE;
+  if (extra > 4 && (extra - 4) % stride === 0) return (extra - 4) / stride;
+  return -1;
+}
 
 export function encodeCatalog({ autoLockMinutes, entries }) {
   if (!isValidAutoLockMinutes(autoLockMinutes)) {
@@ -361,10 +372,13 @@ export function encodeCatalog({ autoLockMinutes, entries }) {
   }
 
   const count = entries.length;
-  const out = new Uint8Array(MIN_CATALOG_PLAINTEXT_SIZE + count * CATALOG_ENTRY_SIZE);
+  const extended = entries.some(e => e.rank || e.pinned || e.favorite);
+  const base = MIN_CATALOG_PLAINTEXT_SIZE + count * CATALOG_ENTRY_SIZE;
+  const out = new Uint8Array(base + (extended ? 4 + count * ORG_SIZE : 0));
   const view = new DataView(out.buffer);
   view.setUint16(0, autoLockMinutes, false);
   view.setUint32(2, count, false);
+  if (extended) view.setUint32(base, ORG_TAG);
 
   let prevId = null;
   let off = MIN_CATALOG_PLAINTEXT_SIZE;
@@ -381,6 +395,15 @@ export function encodeCatalog({ autoLockMinutes, entries }) {
     if (prevId && compareBytes(prevId, e.noteId) >= 0) {
       throw new FormatError('CORRUPT_FORMAT', '目録のメモID順序または重複が不正です。');
     }
+    if (extended) {
+      const pos = base + 4 + i * ORG_SIZE;
+      const rank = e.rank ?? 0;
+      if (!Number.isInteger(rank) || rank < 0 || rank > 0xffffffff) {
+        throw new FormatError('CORRUPT_FORMAT', 'メモの表示順が不正です。');
+      }
+      view.setUint32(pos, rank);
+      view.setUint32(pos + 4, (e.pinned ? 1 : 0) | (e.favorite ? 2 : 0));
+    }
     out.set(e.noteId, off);
     out.set(e.boxSha256, off + NOTE_ID_LENGTH);
     prevId = e.noteId;
@@ -392,8 +415,7 @@ export function encodeCatalog({ autoLockMinutes, entries }) {
 export function decodeCatalog(bytes) {
   if (
     !(bytes instanceof Uint8Array) ||
-    bytes.length < MIN_CATALOG_PLAINTEXT_SIZE ||
-    (bytes.length - MIN_CATALOG_PLAINTEXT_SIZE) % CATALOG_ENTRY_SIZE !== 0
+    catalogCount(bytes.length - MIN_CATALOG_PLAINTEXT_SIZE) < 0
   ) {
     throw new FormatError('CONTENT_TAMPERED', '目録データの長さが不正です。');
   }
@@ -406,8 +428,10 @@ export function decodeCatalog(bytes) {
     throw new FormatError('CONTENT_TAMPERED', '目録の自動ロック時間が規定外です。');
   }
 
-  const expectedLen = MIN_CATALOG_PLAINTEXT_SIZE + count * CATALOG_ENTRY_SIZE;
-  if (bytes.length !== expectedLen) {
+  const base = MIN_CATALOG_PLAINTEXT_SIZE + count * CATALOG_ENTRY_SIZE;
+  const extended = bytes.length !== base;
+  if (catalogCount(bytes.length - MIN_CATALOG_PLAINTEXT_SIZE) !== count ||
+      (extended && view.getUint32(base) !== ORG_TAG)) {
     throw new FormatError('CONTENT_TAMPERED', '目録の件数と長さが一致しません。');
   }
 
@@ -420,7 +444,16 @@ export function decodeCatalog(bytes) {
     if (prevId && compareBytes(prevId, noteId) >= 0) {
       throw new FormatError('CONTENT_TAMPERED', '目録のメモID順序または重複が不正です。');
     }
-    entries.push({ noteId, boxSha256 });
+    const entry = { noteId, boxSha256 };
+    if (extended) {
+      const pos = base + 4 + i * ORG_SIZE;
+      const flags = view.getUint32(pos + 4);
+      if (flags > 3) throw new FormatError('CONTENT_TAMPERED', 'メモの表示設定が不正です。');
+      entry.rank = view.getUint32(pos);
+      entry.pinned = Boolean(flags & 1);
+      entry.favorite = Boolean(flags & 2);
+    }
+    entries.push(entry);
     prevId = noteId;
     off += CATALOG_ENTRY_SIZE;
   }
@@ -480,8 +513,7 @@ export function encodeVaultActiveRecord(rawHeader, catalogBox) {
   }
   if (
     !(catalogBox instanceof Uint8Array) ||
-    catalogBox.length < MIN_CATALOG_BOX_SIZE ||
-    (catalogBox.length - MIN_CATALOG_BOX_SIZE) % CATALOG_ENTRY_SIZE !== 0
+    catalogCount(catalogBox.length - MIN_CATALOG_BOX_SIZE) < 0
   ) {
     throw new FormatError('CORRUPT_FORMAT', '目録の箱の長さが不正です。');
   }
@@ -498,8 +530,7 @@ export function parseVaultActiveRecord(bytes) {
     );
   }
   if (
-    catalogBox.length < MIN_CATALOG_BOX_SIZE ||
-    (catalogBox.length - MIN_CATALOG_BOX_SIZE) % CATALOG_ENTRY_SIZE !== 0
+    catalogCount(catalogBox.length - MIN_CATALOG_BOX_SIZE) < 0
   ) {
     throw new FormatError(
       'CORRUPT_FORMAT',
@@ -576,13 +607,12 @@ export function inspectBackupStructure(fileBytes) {
 
   const catalogBox = catRes.bytes;
   if (
-    catalogBox.length < MIN_CATALOG_BOX_SIZE ||
-    (catalogBox.length - MIN_CATALOG_BOX_SIZE) % CATALOG_ENTRY_SIZE !== 0
+    catalogCount(catalogBox.length - MIN_CATALOG_BOX_SIZE) < 0
   ) {
     throw new FormatError('CORRUPT_FORMAT', 'ファイルの形式が壊れています。');
   }
 
-  const declaredCount = (catalogBox.length - MIN_CATALOG_BOX_SIZE) / CATALOG_ENTRY_SIZE;
+  const declaredCount = catalogCount(catalogBox.length - MIN_CATALOG_BOX_SIZE);
   // Minimum space needed per note is 16 (ID) + 4 (V len) + 52 (min noteBox) = 72 bytes
   const remainingForNotes = payloadEnd - catRes.nextOffset;
   if (declaredCount * (NOTE_ID_LENGTH + 4 + MIN_NOTE_BOX_SIZE) > remainingForNotes) {

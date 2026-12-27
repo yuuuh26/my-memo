@@ -1,7 +1,7 @@
 /**
- * My Memo v1.1.0 — Main Application Controller
+ * My Memo v1.2.0 — Main Application Controller
  * Coordinates boot inspection, Service Worker registration, visibility/auto-lock lifecycle,
- * screen routing, Android back handling, clipboard writes (without auto-clear), and modals.
+ * screen routing, Android back handling, explicit clipboard actions (without auto-clear), and modals.
  */
 
 import { Argon2Client, CryptoError, constantTimeEqual, zeroize } from './core-crypto.js';
@@ -85,6 +85,7 @@ export function createAppController(overrides = {}) {
   let lastStorageInspect = null;
   let lastPersistState = null;
   let editorDraft = null;
+  let favoritesOnly = false;
   let editorNoteIdHex = null;
   let generatorReturnRoute = 'list';
   let restoreReturnRoute = 'unset';
@@ -218,6 +219,7 @@ export function createAppController(overrides = {}) {
     },
     onStateChange: (nextState, meta = {}) => {
       viewEpoch += 1;
+      favoritesOnly = false;
       modal.close(null, { silent: true });
       editorDraft = null;
       editorNoteIdHex = null;
@@ -274,7 +276,7 @@ export function createAppController(overrides = {}) {
     }
   }
 
-  // --- Clipboard helpers (Override #5: no auto-clear, write-only Clipboard API) ---
+  // --- Clipboard helpers (no auto-clear, reads only on explicit paste/check) ---
 
   const SHEET_COPY_OK_MSG =
     '表計算用にコピーしました。自動では消えません。貼り付け後はクリップボードにご注意ください。';
@@ -1440,7 +1442,31 @@ export function createAppController(overrides = {}) {
     const primaryNotice = notice || queued;
     const secondaryNotice = notice && queued && notice.text !== queued.text ? queued : null;
 
+    const listEpoch = viewEpoch;
     const listHandle = renderListView(appRoot, {
+      favoritesOnly,
+      onFilterChange: (value) => { favoritesOnly = value; },
+      onOrganize: async (idHex, action) => {
+        if (isCommitting() || listEpoch !== viewEpoch || !session.recordUserActivity() ||
+            session.state !== 'unlocked' || !session.data || !session.hasExclusiveLock()) return null;
+        return withCommitGuard(async ({ op }) => {
+          try {
+            const result = await vaultService.organizeNote(session.data, idHex, action, {
+              checkCancelled: () => op.assertValid()
+            });
+            if (!op.isValid() || !session.hasExclusiveLock() || listEpoch !== viewEpoch) return null;
+            session.updateSessionData(result.sessionData);
+            return session.data.notes;
+          } catch (err) {
+            if (isPostCommitVerifyError(err)) {
+              if (session.epoch === op.epoch) handlePostCommitVerifyFailure(err);
+              return null;
+            }
+            if (err?.code === 'CANCELLED') return null;
+            throw err;
+          }
+        });
+      },
       notes: session.data.notes,
       searchQuery: session.searchQuery,
       notice: primaryNotice,
@@ -1455,10 +1481,11 @@ export function createAppController(overrides = {}) {
           searchQuery: session.searchQuery && session.searchQuery.length > 0 ? session.searchQuery : ''
         }),
       onOpenGenerator: () => {
+        if (isCommitting()) return;
         generatorReturnRoute = 'list';
         showGeneratorScreen(false);
       },
-      onOpenSettings: () => showSettingsScreen(),
+      onOpenSettings: () => { if (!isCommitting()) showSettingsScreen(); },
       onOpenBackup: () => {
         session.promptNewBackupBanner = false;
         showBackupExportScreen();
@@ -1700,6 +1727,15 @@ export function createAppController(overrides = {}) {
           ]
         });
       },
+      onReadClipboard: async () => {
+        if (myEditViewEpoch !== viewEpoch || !session.recordUserActivity() ||
+            session.state !== 'unlocked' || !session.hasExclusiveLock()) return null;
+        const text = await nav.clipboard.readText();
+        if (myEditViewEpoch !== viewEpoch || !session.recordUserActivity() ||
+            session.state !== 'unlocked' || !session.hasExclusiveLock()) return null;
+        return text;
+      },
+      onCopyPart: (part) => writeClipboardText(part, 'コピーしました。'),
       onCopyFull: (fullText) =>
         writeClipboardText(
           fullText,

@@ -1,5 +1,5 @@
 /**
- * My Memo v1.1.0 — Vault Domain Operations
+ * My Memo v1.2.0 — Vault Domain Operations
  * Implements Design Chapters 1, 2, 3, 4.6 (Envelope A only, fixed Suite 1 KDF).
  * Completely independent of DOM / UI so it runs identically in Browser and Node tests.
  */
@@ -52,7 +52,26 @@ import {
   verifyBackupTrailerChecksum
 } from './core-format.js';
 
+import { organizeNotes } from './search.js';
 import { StoreError } from './vault-store.js';
+
+function layout(n) {
+  return { rank: n?.rank ?? 0, pinned: Boolean(n?.pinned), favorite: Boolean(n?.favorite) };
+}
+
+function sameLayout(a, b) {
+  return (a.rank ?? 0) === (b.rank ?? 0) &&
+    Boolean(a.pinned) === Boolean(b.pinned) && Boolean(a.favorite) === Boolean(b.favorite);
+}
+
+function assertCatalogMatches(actual, expected) {
+  if (actual.length !== expected.length || actual.some((entry, i) =>
+    !sameLayout(entry, expected[i]) ||
+    !constantTimeEqual(entry.noteId, expected[i].noteId) ||
+    !constantTimeEqual(entry.boxSha256, expected[i].boxSha256))) {
+    throw new FormatError('PRE_COMMIT_VERIFY_FAILED', '保存前の目録照合に失敗しました。');
+  }
+}
 
 function assertNotCancelled(checkCancelled) {
   if (typeof checkCancelled === 'function') {
@@ -83,6 +102,7 @@ export function createApprovedRestoreSnapshot(verifiedBackup) {
       boxSha256Hex,
       createdAt: n.createdAt,
       updatedAt: n.updatedAt,
+      ...layout(n),
       title: String(n.title),
       body: String(n.body)
     };
@@ -471,6 +491,7 @@ export class VaultService {
           noteId: catEntry.noteId.slice(),
           createdAt: noteData.createdAt,
           updatedAt: noteData.updatedAt,
+          ...layout(catEntry),
           title: noteData.title,
           body: noteData.body
         });
@@ -618,10 +639,11 @@ export class VaultService {
 
       // Build updated sorted catalog entries
       const targetHex = bytesToHex(targetNoteId);
+      const position = layout(sessionData.notes.find(n => n.idHex === targetHex));
       const nextEntries = sessionData.catalogEntries
         .filter((e) => bytesToHex(e.noteId) !== targetHex)
-        .map((e) => ({ noteId: e.noteId.slice(), boxSha256: e.boxSha256.slice() }));
-      nextEntries.push({ noteId: targetNoteId.slice(), boxSha256: newBoxHash });
+        .map((e) => ({ ...layout(e), noteId: e.noteId.slice(), boxSha256: e.boxSha256.slice() }));
+      nextEntries.push({ ...position, noteId: targetNoteId.slice(), boxSha256: newBoxHash });
       nextEntries.sort((a, b) => compareBytes(a.noteId, b.noteId));
 
       const catPlain = encodeCatalog({
@@ -642,12 +664,7 @@ export class VaultService {
       const verifyCatPt = await aesGcmDecrypt(catKey, newCatalogBox, aadCat);
       try {
         const decodedCat = decodeCatalog(verifyCatPt);
-        if (decodedCat.count !== nextEntries.length) {
-          throw new FormatError(
-            'PRE_COMMIT_VERIFY_FAILED',
-            '保存前の目録検証に失敗しました。データは変更していません。'
-          );
-        }
+        assertCatalogMatches(decodedCat.entries, nextEntries);
       } finally {
         zeroize(verifyCatPt);
       }
@@ -666,6 +683,7 @@ export class VaultService {
       });
 
       const savedNote = {
+        ...position,
         idHex: targetHex,
         noteId: targetNoteId.slice(),
         createdAt,
@@ -723,7 +741,7 @@ export class VaultService {
 
       const nextEntries = sessionData.catalogEntries
         .filter((e) => bytesToHex(e.noteId) !== targetHex)
-        .map((e) => ({ noteId: e.noteId.slice(), boxSha256: e.boxSha256.slice() }));
+        .map((e) => ({ ...layout(e), noteId: e.noteId.slice(), boxSha256: e.boxSha256.slice() }));
 
       const catPlain = encodeCatalog({
         autoLockMinutes: sessionData.autoLockMinutes,
@@ -742,12 +760,7 @@ export class VaultService {
       const verifyCatPt = await aesGcmDecrypt(catKey, newCatalogBox, aadCat);
       try {
         const decodedCat = decodeCatalog(verifyCatPt);
-        if (decodedCat.count !== nextEntries.length) {
-          throw new FormatError(
-            'PRE_COMMIT_VERIFY_FAILED',
-            '保存前の目録検証に失敗しました。データは変更していません。'
-          );
-        }
+        assertCatalogMatches(decodedCat.entries, nextEntries);
       } finally {
         zeroize(verifyCatPt);
       }
@@ -780,16 +793,31 @@ export class VaultService {
    * Updates autoLockMinutes inside the encrypted catalog.
    */
   async updateAutoLockMinutes(sessionData, newMinutes, { checkCancelled = null } = {}) {
+    return this._updateCatalog(sessionData, newMinutes, null, checkCancelled);
+  }
+
+  async organizeNote(sessionData, idHex, action, { checkCancelled = null } = {}) {
+    const notes = organizeNotes(sessionData.notes, idHex, action);
+    return this._updateCatalog(sessionData, sessionData.autoLockMinutes, notes, checkCancelled);
+  }
+
+  async _updateCatalog(sessionData, newMinutes, notes, checkCancelled) {
     return this._serialize(async () => {
       assertNotCancelled(checkCancelled);
       if (!isValidAutoLockMinutes(newMinutes)) {
         throw new FormatError('INVALID_AUTOLOCK', '自動ロック時間の指定が不正です。');
       }
 
-      const catPlain = encodeCatalog({
-        autoLockMinutes: newMinutes,
-        entries: sessionData.catalogEntries
-      });
+      let entries = sessionData.catalogEntries;
+      if (notes) {
+        const byId = new Map(notes.map(n => [n.idHex, n]));
+        entries = entries.map(e => {
+          const note = byId.get(bytesToHex(e.noteId));
+          if (!note) throw new StoreError('CONFLICT', 'メモ一覧を開き直してください。');
+          return { ...e, ...layout(note) };
+        });
+      }
+      const catPlain = encodeCatalog({ autoLockMinutes: newMinutes, entries });
       const catKey = await deriveCatalogKey(sessionData.hkdfBaseKey, sessionData.header.vaultId);
       const aadCat = buildAadCatalog(sessionData.header.rawHeader);
       let newCatalogBox;
@@ -803,6 +831,7 @@ export class VaultService {
       const verifyCatPt = await aesGcmDecrypt(catKey, newCatalogBox, aadCat);
       try {
         const decoded = decodeCatalog(verifyCatPt);
+        assertCatalogMatches(decoded.entries, entries);
         if (decoded.autoLockMinutes !== newMinutes) {
           throw new FormatError(
             'PRE_COMMIT_VERIFY_FAILED',
@@ -824,6 +853,8 @@ export class VaultService {
       return {
         sessionData: {
           ...sessionData,
+          notes: notes ?? sessionData.notes,
+          catalogEntries: entries,
           autoLockMinutes: newMinutes,
           activeBytes: newActiveBytes
         }
@@ -945,8 +976,11 @@ export class VaultService {
             newCatalogBox,
             buildAadCatalog(newRawHeader)
           );
-          decodeCatalog(verifyCatPt);
-          zeroize(verifyCatPt);
+          try {
+            assertCatalogMatches(decodeCatalog(verifyCatPt).entries, verifiedCatalog.entries);
+          } finally {
+            zeroize(verifyCatPt);
+          }
         } finally {
           zeroize(reopenedMaster);
         }
@@ -1080,6 +1114,7 @@ export class VaultService {
           }
           verifiedNotes.push({
             noteId: catEntry.noteId.slice(),
+            ...layout(catEntry),
             ...noteObj
           });
         }
@@ -1133,7 +1168,7 @@ export class VaultService {
           }
           const bkBoxSha = await sha256(bkNoteBox);
           bkNoteRecords.push({ noteId: n.noteId, noteBox: bkNoteBox });
-          bkCatalogEntries.push({ noteId: n.noteId, boxSha256: bkBoxSha });
+          bkCatalogEntries.push({ ...layout(n), noteId: n.noteId, boxSha256: bkBoxSha });
         }
 
         const bkCatPlain = encodeCatalog({
@@ -1178,6 +1213,7 @@ export class VaultService {
             !constantTimeEqual(a.noteId, b.noteId) ||
             a.createdAt !== b.createdAt ||
             a.updatedAt !== b.updatedAt ||
+            !sameLayout(a, b) ||
             a.title !== b.title ||
             a.body !== b.body
           ) {
@@ -1363,6 +1399,7 @@ export class VaultService {
           boxSha256: catEntry.boxSha256.slice(),
           createdAt: noteData.createdAt,
           updatedAt: noteData.updatedAt,
+          ...layout(catEntry),
           title: noteData.title,
           body: noteData.body
         });
@@ -1467,7 +1504,7 @@ export class VaultService {
           const boxSha = await sha256(noteBox);
           const recordBytes = encodeNoteRecord(noteBox);
           newNoteRecords.push({ noteId: n.noteId.slice(), recordBytes, noteBox });
-          newCatalogEntries.push({ noteId: n.noteId.slice(), boxSha256: boxSha });
+          newCatalogEntries.push({ ...layout(n), noteId: n.noteId.slice(), boxSha256: boxSha });
         }
 
         const catPlain = encodeCatalog({
@@ -1513,6 +1550,7 @@ export class VaultService {
             const approvedNote = sortedNotes[i];
             const approvedId = approvedNote.noteId;
             if (
+              !sameLayout(checkCat.entries[i], approvedNote) ||
               !constantTimeEqual(checkCat.entries[i].noteId, approvedId) ||
               !constantTimeEqual(checkCat.entries[i].boxSha256, newCatalogEntries[i].boxSha256)
             ) {
@@ -1615,6 +1653,7 @@ export class VaultService {
             noteId: n.noteId.slice(),
             createdAt: n.createdAt,
             updatedAt: n.updatedAt,
+            ...layout(n),
             title: n.title,
             body: n.body
           })),

@@ -1,4 +1,4 @@
-/* My Memo v1.1.0 — Mobile-First Dark Slate Stylesheet */
+/* My Memo v1.2.0 — Mobile-First Dark Slate Stylesheet */
 
 :root {
   --bg: #0b1120;
@@ -809,3 +809,90 @@ button.btn-full {
     width: 100%;
   }
 }
+
+/* Suppress Android pull-to-refresh only for new/edit, including gestures
+   beginning outside the text area. Keep ordinary scrolling and zoom. */
+html.memo-editing, html.memo-editing body {
+  overscroll-behavior-y: none;
+}
+.body-tools, .part-row, .list-options, .note-row, .note-tools {
+  display: flex;
+  align-items: center;
+}
+.body-tools, .part-row {
+  gap: 10px;
+  margin-bottom: 6px;
+}
+.body-tools .field-label { margin: 0; }
+.body-count, .paste-status {
+  color: var(--muted);
+  font-size: .82rem;
+}
+.paste-status:not(:empty) { color: var(--warn-fg); margin-bottom: 6px; }
+button.paste-text { margin-left: auto; color: var(--accent); }
+.copy-parts { padding-top: 10px; }
+.part-row { margin-top: 8px; flex-wrap: wrap; }
+.part-row select {
+  flex: 1;
+  min-height: 44px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  color: var(--text);
+  font: inherit;
+  padding: 6px;
+}
+button.check-copy { margin-top: 6px; background: var(--surface); }
+.editor-actions button { padding-inline: 10px; }
+.list-options { gap: 10px; margin-bottom: 12px; justify-content: space-between; }
+.list-options button { flex-shrink: 0; border-radius: 24px; padding-inline: 14px; }
+.list-options .favorite-filter[aria-pressed="true"] {
+  background: var(--warn-bg);
+  color: var(--warn-fg);
+  border-color: var(--warn-bd);
+}
+.list-options .move-mode[aria-pressed="true"] {
+  background: var(--accent-bg);
+  border-color: var(--accent);
+}
+.move-hint { margin: 0; line-height: 1.5; }
+.action-status:not(:empty) { color: var(--err-fg); margin-bottom: 8px; }
+.note-row {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding-right: 6px;
+  scroll-margin-block: calc(74px + env(safe-area-inset-top, 0px)) 12px;
+}
+.note-row.is-pinned { border-color: var(--accent-strong); box-shadow: inset 3px 0 var(--accent); }
+.note-row .note-card-btn {
+  background: transparent;
+  flex: 1;
+  min-width: 0;
+  padding: 12px 8px 12px 14px;
+  border: 0;
+}
+.note-row .note-card-btn:hover:not(:disabled) { background: var(--surface-2); }
+.note-tools { flex: none; gap: 2px; }
+button.note-tool {
+  padding: 0;
+  width: 44px;
+  height: 44px;
+  color: var(--muted);
+  border: none;
+  background: transparent;
+}
+.note-tool svg {
+  width: 23px;
+  height: 23px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+button.note-tool[aria-pressed="true"] svg { fill: currentColor; }
+button.note-tool.pinned[aria-pressed="true"] { color: var(--accent); }
+button.note-tool.favorite[aria-pressed="true"] { color: var(--warn-fg); }
+button.note-tool.up, button.note-tool.down { background: var(--surface-2); color: var(--accent); }
+button.note-tool:disabled { opacity: .28; }
