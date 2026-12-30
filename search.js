@@ -1,5 +1,5 @@
 /**
- * My Memo v1.2.0 — In-Memory Search, Normalization, Sorting & Display Helpers
+ * My Memo v1.3.0 — In-Memory Search, Normalization, Sorting & Display Helpers
  * Follows Design Sections 3.3, 4.2, 4.3:
  * - ASCII A-Z -> a-z folding ONLY (preserves Japanese, full/half-width, spaces, symbols, exact positions)
  * - No persistent search index; strictly operates on unlocked in-memory notes
@@ -38,11 +38,12 @@ export function compareNotes(a, b) {
 export function organizeNotes(notes, idHex, action) {
   const note = notes.find(n => n.idHex === idHex);
   if (!note) throw new Error('対象のメモが見つかりません。');
-  if (action === 'pinned' || action === 'favorite') {
+  if (action === 'pinned' || action === 'favorite' || action === 'archived') {
     return notes.map(n => n === note ? { ...n, [action]: !n[action] } : n);
   }
   const order = notes.slice().sort(comparePosition);
-  const group = order.filter(n => Boolean(n.pinned) === Boolean(note.pinned));
+  const group = order.filter(n =>
+    Boolean(n.archived) === Boolean(note.archived) && Boolean(n.pinned) === Boolean(note.pinned));
   const other = group[group.indexOf(note) + (action === 'up' ? -1 : 1)];
   if (!other || (action !== 'up' && action !== 'down')) throw new Error('この位置には移動できません。');
   const i = order.indexOf(note);

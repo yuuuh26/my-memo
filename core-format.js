@@ -1,5 +1,5 @@
 /**
- * My Memo v1.2.0 — Binary Vault & Backup Format (v1 / Suite 1)
+ * My Memo v1.3.0 — Binary Vault & Backup Format (v1 / Suite 1)
  * Implements Design Chapters 1, 2, 10 with Override Decisions:
  * - Envelope A only (hasB MUST be 0; B=1 is rejected)
  * - Fixed Argon2id params: v=0x13, memory=262144 KiB, iterations=3, parallelism=1, salt=16 B, out=32 B
@@ -372,7 +372,7 @@ export function encodeCatalog({ autoLockMinutes, entries }) {
   }
 
   const count = entries.length;
-  const extended = entries.some(e => e.rank || e.pinned || e.favorite);
+  const extended = entries.some(e => e.rank || e.pinned || e.favorite || e.archived);
   const base = MIN_CATALOG_PLAINTEXT_SIZE + count * CATALOG_ENTRY_SIZE;
   const out = new Uint8Array(base + (extended ? 4 + count * ORG_SIZE : 0));
   const view = new DataView(out.buffer);
@@ -402,7 +402,7 @@ export function encodeCatalog({ autoLockMinutes, entries }) {
         throw new FormatError('CORRUPT_FORMAT', 'メモの表示順が不正です。');
       }
       view.setUint32(pos, rank);
-      view.setUint32(pos + 4, (e.pinned ? 1 : 0) | (e.favorite ? 2 : 0));
+      view.setUint32(pos + 4, (e.pinned ? 1 : 0) | (e.favorite ? 2 : 0) | (e.archived ? 4 : 0));
     }
     out.set(e.noteId, off);
     out.set(e.boxSha256, off + NOTE_ID_LENGTH);
@@ -448,10 +448,11 @@ export function decodeCatalog(bytes) {
     if (extended) {
       const pos = base + 4 + i * ORG_SIZE;
       const flags = view.getUint32(pos + 4);
-      if (flags > 3) throw new FormatError('CONTENT_TAMPERED', 'メモの表示設定が不正です。');
+      if (flags > 7) throw new FormatError('CONTENT_TAMPERED', 'メモの表示設定が不正です。');
       entry.rank = view.getUint32(pos);
       entry.pinned = Boolean(flags & 1);
       entry.favorite = Boolean(flags & 2);
+      entry.archived = Boolean(flags & 4);
     }
     entries.push(entry);
     prevId = noteId;

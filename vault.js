@@ -1,5 +1,5 @@
 /**
- * My Memo v1.2.0 — Vault Domain Operations
+ * My Memo v1.3.0 — Vault Domain Operations
  * Implements Design Chapters 1, 2, 3, 4.6 (Envelope A only, fixed Suite 1 KDF).
  * Completely independent of DOM / UI so it runs identically in Browser and Node tests.
  */
@@ -56,12 +56,18 @@ import { organizeNotes } from './search.js';
 import { StoreError } from './vault-store.js';
 
 function layout(n) {
-  return { rank: n?.rank ?? 0, pinned: Boolean(n?.pinned), favorite: Boolean(n?.favorite) };
+  return {
+    rank: n?.rank ?? 0,
+    pinned: Boolean(n?.pinned),
+    favorite: Boolean(n?.favorite),
+    archived: Boolean(n?.archived)
+  };
 }
 
 function sameLayout(a, b) {
   return (a.rank ?? 0) === (b.rank ?? 0) &&
-    Boolean(a.pinned) === Boolean(b.pinned) && Boolean(a.favorite) === Boolean(b.favorite);
+    Boolean(a.pinned) === Boolean(b.pinned) && Boolean(a.favorite) === Boolean(b.favorite) &&
+    Boolean(a.archived) === Boolean(b.archived);
 }
 
 function assertCatalogMatches(actual, expected) {

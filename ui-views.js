@@ -1,5 +1,5 @@
 /**
- * My Memo v1.2.0 — UI View Renderers & Foreground Modal Dialogs
+ * My Memo v1.3.0 — UI View Renderers & Foreground Modal Dialogs
  * All user strings are rendered strictly via textContent / TextNodes (never innerHTML).
  * Envelope A (passphrase) only.
  */
@@ -22,7 +22,7 @@ import {
 } from './search.js';
 import { formatWaitDuration } from './session.js';
 
-export const APP_VERSION = '1.2.0';
+export const APP_VERSION = '1.3.0';
 export const APP_CREDIT = 'Made by YUU';
 // Configured at publish time; empty string displays "公開URLは未設定です" per Design 4.5
 export const PUBLIC_URL = 'https://yuuuh26.github.io/my-memo/';
@@ -1130,6 +1130,8 @@ function listIcon(kind) {
   path.setAttribute('d', {
     pinned: 'M8 3h8l-1 8 3 3v1H6v-1l3-3zM12 15v6',
     favorite: 'M12 3l2.8 5.8 6.4.9-4.6 4.5 1.1 6.4-5.7-3-5.7 3 1.1-6.4-4.6-4.5 6.4-.9z',
+    archived: 'M3 4h18v4H3zM5 8v12h14V8M12 10v7m-3-3 3 3 3-3',
+    restore: 'M3 4h18v4H3zM5 8v12h14V8M12 18v-7m-3 3 3-3 3 3',
     up: 'M12 20V4M5 11l7-7 7 7',
     down: 'M12 4v16M5 13l7 7 7-7'
   }[kind]);
@@ -1141,6 +1143,8 @@ export function renderListView(
   root,
   {
     notes,
+    archiveOpen = false,
+    onArchiveViewChange,
     favoritesOnly,
     onFilterChange,
     onOrganize,
@@ -1282,6 +1286,27 @@ export function renderListView(
 
   let moving = false;
   let writing = false;
+  const newBtn = el('button', {
+    type: 'button', className: 'btn-primary', text: '＋ 新規メモ', onClick: onNewNote
+  });
+  function switchList(archive) {
+    if (archiveOpen === archive || writing) return;
+    archiveOpen = archive;
+    onArchiveViewChange(archive);
+    favoritesOnly = false;
+    onFilterChange(false);
+    moving = false;
+    clearFeedback();
+    renderResults(searchInput.value);
+  }
+  const activeCount = el('span');
+  const archiveCount = el('span');
+  const activeBtn = el('button', {
+    type: 'button', onClick: () => switchList(false)
+  }, 'メモ', activeCount);
+  const archiveBtn = el('button', {
+    type: 'button', onClick: () => switchList(true)
+  }, listIcon('archived'), 'アーカイブ', archiveCount);
   const filterBtn = el('button', {
     type: 'button', className: 'btn-ghost favorite-filter', text: '★ お気に入り',
     onClick: () => {
@@ -1293,6 +1318,7 @@ export function renderListView(
   const moveBtn = el('button', {
     type: 'button', className: 'btn-ghost move-mode', text: '並べ替え',
     onClick: () => {
+      clearFeedback();
       moving = !moving;
       renderResults(searchInput.value);
     }
@@ -1300,18 +1326,39 @@ export function renderListView(
   const moveHint = el('div', { className: 'small-note move-hint' });
   const actionStatus = el('div', { role: 'status', className: 'action-status' });
 
-  async function changeList(note, action) {
+  let feedbackTimer = null;
+  function clearFeedback() {
+    clearTimeout(feedbackTimer);
+    clearContainer(actionStatus);
+  }
+
+  function showArchiveFeedback(note) {
+    actionStatus.appendChild(el('span', {
+      text: note.archived ? 'メモ一覧に戻しました' : 'アーカイブしました'
+    }));
+    actionStatus.appendChild(el('button', {
+      type: 'button', className: 'btn-ghost', text: '元に戻す',
+      onClick: () => changeList(note, 'archived', true)
+    }));
+    feedbackTimer = setTimeout(clearFeedback, 6000);
+  }
+
+  async function changeList(note, action, undo = false) {
     if (writing || !active) return;
     writing = true;
-    actionStatus.textContent = '';
+    clearFeedback();
     main.inert = true;
     try {
       const next = await onOrganize(note.idHex, action);
       if (!active || !next) return;
       notes = next;
       renderResults(searchInput.value, note.idHex, action);
+      if (action === 'archived' && !undo) showArchiveFeedback(note);
     } catch {
-      if (active) actionStatus.textContent = '表示設定を保存できませんでした。もう一度お試しください。';
+      if (active) {
+        actionStatus.textContent = '表示設定を保存できませんでした。もう一度お試しください。';
+        feedbackTimer = setTimeout(clearFeedback, 8000);
+      }
     } finally {
       if (active) main.inert = false;
       writing = false;
@@ -1364,7 +1411,7 @@ export function renderListView(
         type: 'button', className: 'note-tool ' + kind, disabled, title: label,
         'aria-label': label, 'aria-pressed': toggle ? String(Boolean(n[kind])) : null,
         onClick: () => changeList(n, kind)
-      }, listIcon(kind));
+      }, listIcon(kind === 'archived' && n.archived ? 'restore' : kind));
       actions.appendChild(control);
     }
     if (moving) {
@@ -1373,6 +1420,7 @@ export function renderListView(
     } else {
       tool('pinned', n.pinned ? 'ピン留めを解除' : 'ピン留め');
       tool('favorite', n.favorite ? 'お気に入りから外す' : 'お気に入りに追加');
+      tool('archived', n.archived ? 'メモ一覧に戻す' : 'アーカイブする');
     }
     return el('li', { className: n.pinned ? 'note-row is-pinned' : 'note-row' }, btn, actions);
   }
@@ -1381,17 +1429,25 @@ export function renderListView(
     cancelPendingChunk();
     const myGen = ++renderGen;
     clearContainer(resultsContainer);
+    const group = notes.filter(n => Boolean(n.archived) === archiveOpen);
+    const archivedTotal = archiveOpen ? group.length : notes.length - group.length;
+    activeCount.textContent = String(notes.length - archivedTotal);
+    archiveCount.textContent = String(archivedTotal);
+    activeBtn.setAttribute('aria-pressed', String(!archiveOpen));
+    archiveBtn.setAttribute('aria-pressed', String(archiveOpen));
+    searchInput.placeholder = archiveOpen ? 'アーカイブ内を検索…' : 'タイトル・本文を検索…';
     let matches;
     try {
-      if (q || favoritesOnly || notes.length < 2) moving = false;
+      if (q || favoritesOnly || group.length < 2) moving = false;
+      newBtn.hidden = archiveOpen || moving;
+      filterBtn.hidden = moving || !group.length;
       filterBtn.setAttribute('aria-pressed', String(favoritesOnly));
-      moveBtn.hidden = notes.length < 2 || Boolean(q) || favoritesOnly;
+      moveBtn.hidden = group.length < 2 || Boolean(q) || favoritesOnly;
       moveBtn.textContent = moving ? '完了' : '並べ替え';
       moveBtn.setAttribute('aria-pressed', String(moving));
-      filterBtn.hidden = moving;
       moveHint.hidden = !moving;
       moveHint.textContent = '↑ ↓ で移動すると自動保存します。ピン留めしたメモは上段で並べ替えられます。';
-      matches = searchNotes(favoritesOnly ? notes.filter(n => n.favorite) : notes, q);
+      matches = searchNotes(favoritesOnly ? group.filter(n => n.favorite) : group, q);
     } catch {
       countLabel.textContent = '';
       resultsContainer.appendChild(
@@ -1400,24 +1456,18 @@ export function renderListView(
       return;
     }
 
-    if (favoritesOnly || q.length > 0) {
-      countLabel.textContent = `一致：${matches.length}件 / 全${notes.length}件`;
-    } else {
-      countLabel.textContent = `全${notes.length}件`;
-    }
+    countLabel.hidden = !group.length || (!favoritesOnly && !q);
+    countLabel.textContent = `一致：${matches.length}件 / 全${group.length}件`;
 
-    if (notes.length === 0) {
+    if (!group.length) {
       resultsContainer.appendChild(
         el(
           'div',
           { className: 'empty-state' },
-          el('p', { text: 'メモはまだありません' }),
-          el('button', {
-            type: 'button',
-            className: 'btn-primary',
-            text: '新規メモ',
-            onClick: onNewNote
-          })
+          el('p', { text: archiveOpen ? 'アーカイブは空です' :
+            notes.length ? 'すべてのメモがアーカイブにあります' : 'メモはまだありません' }),
+          archiveOpen ? 'メモの右端にある箱のボタンを押すと、ここに移動します。' :
+            notes.length ? '「アーカイブ」からいつでも一覧に戻せます。' : '「＋ 新規メモ」から作成できます。'
         )
       );
       return;
@@ -1444,6 +1494,7 @@ export function renderListView(
           requestAnimationFrame(() => {
             if (!active || myGen !== renderGen) return;
             const target = row.querySelector('.' + action);
+            if (!target) return;
             (target.disabled ? row.querySelector('.note-tool:enabled') || row.firstChild : target)
               .focus({ preventScroll: true });
             row.scrollIntoView({ block: 'nearest' });
@@ -1482,22 +1533,11 @@ export function renderListView(
     }
   });
 
+  main.appendChild(el('div', { className: 'list-header', role: 'group', 'aria-label': '表示するメモ' },
+    activeBtn, archiveBtn));
   main.appendChild(el('div', { className: 'search-bar' }, searchInput, clearBtn));
-  main.appendChild(
-    el(
-      'div',
-      { className: 'list-header' },
-      countLabel,
-      el('button', {
-        type: 'button',
-        className: 'btn-primary',
-        text: '＋ 新規メモ',
-        onClick: onNewNote
-      })
-    )
-  );
-  main.appendChild(el('div', { className: 'list-options', hidden: !notes.length },
-    filterBtn, moveBtn, moveHint));
+  main.appendChild(el('div', { className: 'list-options' }, filterBtn, moveBtn, moveHint, newBtn));
+  main.appendChild(countLabel);
   main.appendChild(actionStatus);
   main.appendChild(resultsContainer);
   main.appendChild(renderFooter());
@@ -1507,6 +1547,7 @@ export function renderListView(
   return {
     cleanup: () => {
       active = false;
+      clearFeedback();
       cancelPendingChunk();
     },
     showNotice: (nextNotice, nextSecondary = null) => {
@@ -1945,7 +1986,7 @@ export function renderEditorView(
   });
 
   const topbar = renderTopbar({
-    title: isExisting ? 'メモを編集' : '新規メモ',
+    title: currentNote?.archived ? 'アーカイブ' : isExisting ? 'メモを編集' : '新規メモ',
     leftBtn: backBtn,
     rightItems: [
       statusBadge,
@@ -2057,7 +2098,7 @@ export function renderEditorView(
       isExisting = true;
       savedTitle = saved.title;
       savedBody = saved.body;
-      if (topbar._titleEl) topbar._titleEl.textContent = 'メモを編集';
+      if (topbar._titleEl) topbar._titleEl.textContent = saved.archived ? 'アーカイブ' : 'メモを編集';
       deleteBtn.hidden = false;
       paintDates();
 
@@ -2666,7 +2707,7 @@ export function renderBackupExportView(
   card.appendChild(
     renderMessageBox(
       'info',
-      `対象：保存済みメモ ${noteCount}件。復元にはこの書き出し時に入力したパスフレーズが必要です。平文の書き出しは行いません。並び順・ピン留め・お気に入りを含むファイルは、v1.2.0以降で復元してください。`
+      `対象：アーカイブを含む全${noteCount}件。復元にはこの書き出し時に入力したパスフレーズが必要です。平文の書き出しは行いません。アーカイブを含むファイルの復元には v1.3.0 以降が必要です。並び順・ピン留め・お気に入りの復元には v1.2.0 以降が必要です。`
     )
   );
   card.appendChild(

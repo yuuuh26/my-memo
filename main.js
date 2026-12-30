@@ -1,5 +1,5 @@
 /**
- * My Memo v1.2.0 — Main Application Controller
+ * My Memo v1.3.0 — Main Application Controller
  * Coordinates boot inspection, Service Worker registration, visibility/auto-lock lifecycle,
  * screen routing, Android back handling, explicit clipboard actions (without auto-clear), and modals.
  */
@@ -86,6 +86,7 @@ export function createAppController(overrides = {}) {
   let lastPersistState = null;
   let editorDraft = null;
   let favoritesOnly = false;
+  let archiveOpen = false;
   let editorNoteIdHex = null;
   let generatorReturnRoute = 'list';
   let restoreReturnRoute = 'unset';
@@ -220,6 +221,7 @@ export function createAppController(overrides = {}) {
     onStateChange: (nextState, meta = {}) => {
       viewEpoch += 1;
       favoritesOnly = false;
+      archiveOpen = false;
       modal.close(null, { silent: true });
       editorDraft = null;
       editorNoteIdHex = null;
@@ -1444,6 +1446,8 @@ export function createAppController(overrides = {}) {
 
     const listEpoch = viewEpoch;
     const listHandle = renderListView(appRoot, {
+      archiveOpen,
+      onArchiveViewChange: (value) => { archiveOpen = value; },
       favoritesOnly,
       onFilterChange: (value) => { favoritesOnly = value; },
       onOrganize: async (idHex, action) => {
